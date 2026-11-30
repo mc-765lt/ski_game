@@ -42,7 +42,8 @@ MAX_LIVES = 3
 SLOW_DURATION = 5.0
 SLOW_FACTOR = 0.5
 MAGNET_DURATION = 8.0
-MAGNET_RADIUS = 4  # 縦横の距離の合計が4マス以内
+MAGNET_RADIUS = 5  # 縦横の距離の合計
+MAGNET_BONUS_COIN_RATE = 0.10
 INVINCIBLE_DURATION = 1.5
 SHAKE_DURATION = 0.35
 SNOWBALL_SPEED = 5.0  # 1秒間に横へ進むマス数
@@ -167,6 +168,9 @@ def create_course_row(state, rng, with_tree=True):
         state["coin_trail"].extend(start + i * step for i in range(COIN_TRAIL_LENGTH))
     opening = center + gate_offset if gate_offset is not None else None
     coin = state["coin_trail"].popleft() if state["coin_trail"] else opening
+    if state["magnet_timer"] > 0 and coin is None and not in_gates:
+        if rng.random() < MAGNET_BONUS_COIN_RATE:
+            coin = center + rng.randint(-3, 3)
     available = [x for x in range(left + 3, right - 2) if x != coin]
 
     tree = None
@@ -252,7 +256,7 @@ def collect_item(state, row):
 
 
 def collect_coins(state):
-    """通常は同じ行の左右1マスまで回収。磁石使用中は周囲4マス。"""
+    """通常は同じ行の左右1マスまで、磁石使用中は縦横の距離の合計で判定する。"""
     player_x = int(round(state["x"]))
     for y, row in enumerate(state["rows"]):
         if row["coin"] is None:
