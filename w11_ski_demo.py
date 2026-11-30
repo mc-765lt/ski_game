@@ -13,6 +13,7 @@ import time
 from collections import deque
 from contextlib import closing
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     import curses
@@ -36,6 +37,19 @@ STATUS_READY = "READY"
 STATUS_PLAYING = "PLAYING"
 STATUS_PAUSED = "PAUSED"
 STATUS_GAME_OVER = "GAME_OVER"
+
+class Difficulty(NamedTuple):
+    tree_factor: float
+    level_gain: float
+    score_percent: int
+
+
+DIFFICULTIES = {
+    "easy": Difficulty(0.85, 0.12, 90),
+    "normal": Difficulty(1.00, 0.15, 100),
+    "hard": Difficulty(1.50, 0.30, 110),
+    "extra": Difficulty(1.65, 0.35, 120),
+}
 
 # アイテム・ライフ・雪玉の設定（時間の単位は秒）
 MAX_LIVES = 3
@@ -176,8 +190,7 @@ def create_course_row(state, rng, with_tree=True):
     tree = None
     gate_post = None
     tree_rate = min(0.52, 0.23 + (state["level"] - 1) * 0.055)
-    if state["difficulty"] == "hard":
-        tree_rate = tree_rate * 1.5
+    tree_rate *= DIFFICULTIES[state["difficulty"]].tree_factor
     if opening is not None:
         tree, gate_post = opening - 2, opening + 2
         available.remove(tree)
@@ -203,15 +216,13 @@ def create_course_row(state, rng, with_tree=True):
 
 
 def update_distance_score(state):
-    """w11演習01：コースが1行進んだときに、1回だけ呼び出される。"""
-    if state["scroll_count"] + 1:
-        state["score"] += 1  # TODO: Stateの score に1点加算する処理を1行書こう。
-    
-    
-    
-    # TODO: Stateの score に1点加算する処理を1行書こう。
-    # ヒント：第4章で学んだ辞書の値の更新を利用する。
-    pass
+    """累計距離の得点差を加算し、1行ごとの端数を次の行に持ち越す。"""
+    rows = state["scroll_count"]
+    state["score"] += scaled_points(state, rows) - scaled_points(state, rows - 1)
+
+
+def scaled_points(state, base_points):
+    return base_points * DIFFICULTIES[state["difficulty"]].score_percent // 100
 
 
 def move_course_one_row(state, rng):
@@ -268,7 +279,7 @@ def collect_coins(state):
         else:
             in_range = dy == 0 and dx <= PICKUP_HALF_WIDTH
         if in_range:
-            state["score"] += 100
+            state["score"] += scaled_points(state, 100)
             state["coins_collected"] += 1
             row["coin"] = None
 
@@ -332,7 +343,7 @@ def update_game(state, dt, rng):
         if state["status"] != STATUS_PLAYING:
             break
         speed_factor = SLOW_FACTOR if state["slow_timer"] > 0 else 1.0
-        level_gain = 0.30 if state["difficulty"] == "hard" else 0.15
+        level_gain = DIFFICULTIES[state["difficulty"]].level_gain
         normal_speed = min(5.0, state["base_speed"] + (state["level"] - 1) * level_gain)
         state["speed"] = normal_speed * speed_factor
 
@@ -347,8 +358,9 @@ def update_game(state, dt, rng):
             check_collision(state)
             # 到達した行の衝突判定を済ませてから、無傷で滑り切った区間を加点する。
             if state["scroll_count"] == state["next_clean_bonus_row"]:
-                state["score"] += CLEAN_BONUS_POINTS
-                state["clean_bonus_points"] += CLEAN_BONUS_POINTS
+                bonus = scaled_points(state, CLEAN_BONUS_POINTS)
+                state["score"] += bonus
+                state["clean_bonus_points"] += bonus
                 state["next_clean_bonus_row"] += CLEAN_BONUS_ROWS
 
 
@@ -357,10 +369,14 @@ def read_key(state, key):
     if key in (ord("q"), ord("Q")):
         return "QUIT"
     if state["status"] == STATUS_READY:
-        if key in (ord("n"), ord("N")):
+        if key in (ord("e"), ord("E")):
+            state["difficulty"] = "easy"
+        elif key in (ord("n"), ord("N")):
             state["difficulty"] = "normal"
         elif key in (ord("h"), ord("H")):
             state["difficulty"] = "hard"
+        elif key in (ord("x"), ord("X")):
+            state["difficulty"] = "extra"
     if state["status"] == STATUS_GAME_OVER and key in (ord("r"), ord("R")):
         return "RESTART"
     if key == ord(" "):
@@ -532,7 +548,7 @@ def draw_game(screen, state, styles=None):
     difficulty = state["difficulty"].upper()
     info = (
         f"DIST {state['scroll_count']:05d}  TIME {mins:02d}:{seconds:02d}  "
-        f"SPEED {state['speed']:.2f}x  {turn}  {difficulty}"
+        f"SPEED {state['speed']:.2f}x  {turn}  {difficulty} {DIFFICULTIES[state['difficulty']].score_percent}%"
     )
     draw_line(screen, 2, info, styles["muted"])
     draw_text(screen, FIELD_TOP - 1, offset, "-" * width, styles["muted"])
@@ -572,14 +588,14 @@ def draw_game(screen, state, styles=None):
     ])
     draw_parts(screen, rows - 4, 1, [
         ("GET: ", curses.A_BOLD),
-        ("@ +100  ", styles["coin"]),
+        (f"@ +{scaled_points(state, 100)}  ", styles["coin"]),
         ("S SLOW(5s)  ", styles["S"]),
         ("M MAGNET(8s)  ", styles["M"]),
         ("+ HEAL(+1)", styles["+"]),
     ])
 
     if state["status"] == STATUS_READY:
-        message = "SPACE: start  |  N: normal / H: hard"
+        message = "SPACE: start | E: easy / N: normal / H: hard / X: extra"
     elif state["status"] == STATUS_PAUSED:
         message = "PAUSED - Press SPACE to resume"
     elif state["status"] == STATUS_GAME_OVER:
@@ -587,7 +603,7 @@ def draw_game(screen, state, styles=None):
     else:
         rows_to_bonus = state["next_clean_bonus_row"] - state["scroll_count"]
         message = (f"NO-HIT {CLEAN_BONUS_ROWS - rows_to_bonus}/{CLEAN_BONUS_ROWS} rows"
-                   f"   +{CLEAN_BONUS_POINTS} at {CLEAN_BONUS_ROWS}   Earned +{state['clean_bonus_points']}")
+                   f"   +{scaled_points(state, CLEAN_BONUS_POINTS)} at {CLEAN_BONUS_ROWS}   Earned +{state['clean_bonus_points']}")
     message_style = styles["danger"] if state["status"] == STATUS_GAME_OVER else curses.A_BOLD
     draw_line(screen, rows - 3, message, message_style)
     draw_line(screen, rows - 2, "LEFT/RIGHT: turn | SPACE: start/pause/resume | Q: quit", styles["muted"])
